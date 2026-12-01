@@ -337,6 +337,7 @@ export default defineComponent({
       getRegTableBaseRegs,
       getRegTableDraftsBaseReg,
       getMhRegTableBaseRegs,
+      getCurrentRegistrationsTab,
       getSearchHistoryLength,
       isRoleQualifiedSupplier,
       hasEnhancedDealerEnabled,
@@ -499,7 +500,27 @@ export default defineComponent({
       }
 
       if (localState.pathAnchorId) {
-        setTimeout(() => anchorParamHandler(localState.pathAnchorId), 2000)
+        handleAnchorWhenLoaded(localState.pathAnchorId)
+      }
+    }
+
+    /**
+     * Runs the anchor handler each time the registration table data changes, until the anchored item
+     * is found (or gives up), instead of relying on a fixed delay that slower responses may exceed.
+     */
+    const handleAnchorWhenLoaded = (anchorId: string): void => {
+      if (anchorParamHandler(anchorId)) return
+      const stopWatching = watch(
+        [getRegTableDraftsBaseReg, getRegTableBaseRegs, getMhRegTableBaseRegs],
+        () => { if (anchorParamHandler(anchorId)) stop() }
+      )
+      const giveUpTimeout = setTimeout(() => {
+        stop()
+        console.info(`Dashboard anchor ${anchorId}: item not found in the loaded registrations.`)
+      }, 20000)
+      function stop () {
+        stopWatching()
+        clearTimeout(giveUpTimeout)
       }
     }
 
@@ -529,83 +550,72 @@ export default defineComponent({
       await updateUserMiscSettings(SettingOptions.CC_MSG_HIDE, hideMsg)
     }
 
-    const anchorParamHandler = (anchorId: string): void => {
+    /**
+     * Highlights / scrolls to the item identified by the route anchor (e.g. 'pprReg-D1234567', 'mhReg-123456').
+     * Returns true when handled (or nothing left to try), false when the item is not loaded (yet).
+     */
+    const anchorParamHandler = (anchorId: string): boolean => {
       const match = anchorId.match(/^([a-zA-Z]+)-([a-zA-Z0-9]+)$/)
       const prefix = match ? match[1] : null
       const id = match ? trimIdentifier(match[2]) : null
-      const pprRegistrations = [...getRegTableDraftsBaseReg.value, ...getRegTableBaseRegs.value]
+      if (!id) return true // nothing to match on
+
+      const matchesId = (...identifiers: string[]): boolean =>
+        identifiers.some(identifier => !!identifier && trimIdentifier(identifier) === id)
 
       switch (prefix) {
         case 'search':
           // handle search
           addedSearchHandler(id)
-          break
-        case 'pprReg':
-          // handle pprReg
-          if (pprRegistrations)  {
-            let registration
-
-            // Find the registration in the MHR base registrations
-            for (const reg of pprRegistrations) {
-              if ([
-                trimIdentifier(reg.consumedDraftNumber),
-                trimIdentifier(reg.documentId),
-              ].includes(id)) {
-                registration = reg
-              }
-              if (Array.isArray(reg.changes)) {
-                const childReg = reg.changes.find((change: any) =>
-                  trimIdentifier(change.consumedDraftNumber) === id || trimIdentifier(change.documentId) === id
-                )
-                if (childReg) {
-                  registration = childReg
-                }
-              }
-            }
-
-            if(registration) {
-              if (registration?.baseRegistrationNumber) {
+          return true
+        case 'pprReg': {
+          // Find the registration (or its child) in the loaded PPR registrations
+          const pprRegistrations = [...(getRegTableDraftsBaseReg.value || []), ...(getRegTableBaseRegs.value || [])]
+          for (const reg of pprRegistrations as any[]) {
+            const registration = matchesId(reg.consumedDraftNumber, reg.documentId)
+              ? reg
+              : (reg.changes || []).find((change: any) => matchesId(change.consumedDraftNumber, change.documentId))
+            if (registration) {
+              if (registration.baseRegistrationNumber) {
                 addedRegHandler(
                   (registration.registrationNumber || registration.documentId),
                   registration.baseRegistrationNumber
                 )
               } else addedRegHandler(registration.documentId || registration.registrationNumber)
+              return true
             }
           }
-          break
-        case 'mhReg':
+          return false
+        }
+        case 'mhReg': {
           // Switch to MHR tab
-          if (localState.enableDashboardTabs) setCurrentRegistrationsTab(1)
+          if (localState.enableDashboardTabs && getCurrentRegistrationsTab.value !== 1) setCurrentRegistrationsTab(1)
 
-          // handle mhReg
-          if (getMhRegTableBaseRegs.value) {
-            let registration
-
-            // Find the registration in the MHR base registrations
-            for (const reg of getMhRegTableBaseRegs.value) {
-              if ([reg.consumedDraftNumber, reg.mhrNumber, trimIdentifier(reg.draftNumber)].includes(id)) {
-                registration = reg
-              }
-              if (Array.isArray(reg.changes)) {
-                const childReg = reg.changes.find((change: any) =>
-                  change?.consumedDraftNumber === id ||
-                  trimIdentifier(change.draftNumber) === id
-                )
-                if (childReg) {
-                  registration = childReg
-                }
-              }
+          // Find the registration (or its child) in the loaded MHR registrations.
+          // Match on draft numbers first: draft and MHR numbers are both 6 digits and could collide.
+          const mhrRegistrations = (getMhRegTableBaseRegs.value || []) as any[]
+          const findMhr = (matchesReg: (reg: any) => boolean): any => {
+            for (const reg of mhrRegistrations) {
+              if (matchesReg(reg)) return reg
+              const childReg = (reg.changes || []).find(matchesReg)
+              if (childReg) return childReg
             }
-
-            if (registration.registrationType !== APIMhrTypes.MANUFACTURED_HOME_REGISTRATION) {
-              addedRegHandler(registration.documentRegistrationNumber || registration.draftNumber,
-                registration.mhrNumber)
-            } else addedRegHandler(registration.mhrNumber)
+            return null
           }
-          break
+          const registration =
+            findMhr((reg: any) => matchesId(reg.consumedDraftNumber, reg.draftNumber)) ||
+            findMhr((reg: any) => !reg.draftNumber && matchesId(reg.mhrNumber))
+          if (!registration) return false
+
+          if (registration.registrationType !== APIMhrTypes.MANUFACTURED_HOME_REGISTRATION) {
+            addedRegHandler(registration.documentRegistrationNumber || registration.draftNumber,
+              registration.mhrNumber)
+          } else addedRegHandler(registration.mhrNumber)
+          return true
+        }
         default:
           // handle unknown
-          break
+          return true
       }
     }
 
@@ -639,9 +649,6 @@ export default defineComponent({
         prevDraft: '',
         isScrollTo: true
       })
-      setTimeout( () => {
-        setRegTableNewItem({})
-      }, 4500)
     }
 
     /** Returns a trimmed identifier (removes non-numeric characters) */

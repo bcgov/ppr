@@ -21,17 +21,23 @@ import {
 } from '@/enums'
 import {
   cleanEmpty,
-  fromDisplayPhone
+  fromDisplayPhone,
+  mhrRegTableRowReader,
+  placeOrAddRegTableNewItem
 } from '@/utils'
 import {
   createMhrDraft,
   getMhrDrafts,
+  getMHRegistrationSummary,
   getMhrManufacturerInfo,
   mhrRegistrationHistory,
   updateMhrDraft
 } from '@/utils/mhr-api-helper'
 import { debounce, orderBy } from 'lodash'
 import { useHomeOwners, useMhrCorrections } from '@/composables'
+
+// Shared by every component that loads the MHR table: only the latest load updates the table.
+let mhrTableLoadId = 0
 
 export const useNewMhrRegistration = (isMhrCorrections: boolean = false) => {
   const {
@@ -68,7 +74,8 @@ export const useNewMhrRegistration = (isMhrCorrections: boolean = false) => {
     getMhrDraftNumber,
     getRegistrationType,
     getMhrInformation,
-    getMhrGenerateDocId
+    getMhrGenerateDocId,
+    getRegTableNewItem
   } = storeToRefs(useStore())
   const {
     setShowGroups,
@@ -377,14 +384,55 @@ export const useNewMhrRegistration = (isMhrCorrections: boolean = false) => {
     return data
   }
 
-  const fetchMhRegistrations = debounce(async (sortOptions: RegistrationSortIF = null): Promise<void> => {
+  /**
+   * Loads the MHR registrations table data. Awaitable: resolves once the data is in the store.
+   * While a newly added item is pending (highlighted) it is placed the same way as in the PPR table.
+   */
+  const loadMhRegistrations = async (sortOptions: RegistrationSortIF = null): Promise<void> => {
+    const loadId = ++mhrTableLoadId
     setIsRegTableDataLoading(true)
-    const draftFilings = await getMhrDrafts(sortOptions)
-    const myMhrHistory = await mhrRegistrationHistory(true, sortOptions)
-    const filteredMhrHistory = addHistoryDraftsToMhr(myMhrHistory, draftFilings, sortOptions)
-    setMhrTableHistory(filteredMhrHistory)
-    setIsRegTableDataLoading(false)
-  }, 10)
+    try {
+      // A newer load cancels these requests (they then return no data), so only the latest load updates the table.
+      const [draftFilings, myMhrHistory] = await Promise.all([
+        getMhrDrafts(sortOptions),
+        mhrRegistrationHistory(true, sortOptions)
+      ])
+      if (loadId !== mhrTableLoadId) return
+      const mhrHistory = addHistoryDraftsToMhr(myMhrHistory, draftFilings, sortOptions)
+      const tableData = await placeNewMhrItem(mhrHistory, draftFilings, sortOptions)
+      if (loadId !== mhrTableLoadId) return
+      setMhrTableHistory(tableData)
+    } finally {
+      // the latest load ends the loading state, also when it fails
+      if (loadId === mhrTableLoadId) setIsRegTableDataLoading(false)
+    }
+  }
+
+  /**
+   * Places the newly added item (if any) in the loaded MHR rows, same as PPR: see placeOrAddRegTableNewItem.
+   * If it is not in the rows (e.g. filtered out), the home (for a child filing, its parent home) is added at the
+   * top of the registrations, like PPR does for a registration that is not on the first page.
+   */
+  const placeNewMhrItem = async (
+    mhrRegs: MhRegistrationSummaryIF[],
+    draftFilings: MhrDraftIF[],
+    sortOptions: RegistrationSortIF
+  ): Promise<MhRegistrationSummaryIF[]> => {
+    const newItem = getRegTableNewItem.value
+    if (!newItem?.addedReg) return mhrRegs
+    const placed = await placeOrAddRegTableNewItem(mhrRegs, newItem, mhrRegTableRowReader, async () => {
+      // the home summary (for a child filing, the parent home's)
+      const summary = await getMHRegistrationSummary(newItem.addedRegParent || newItem.addedReg, true)
+      if (!summary?.mhrNumber || summary.error) return null // e.g. a draft: nothing to add
+      // build the row the same way as the loaded rows (adds the home's drafts)
+      return addHistoryDraftsToMhr([{ ...summary, expand: false }], draftFilings, sortOptions)
+        .find(reg => !reg.draftNumber && reg.mhrNumber === summary.mhrNumber) || null
+    })
+    return placed.rows
+  }
+
+  /** Debounced version of loadMhRegistrations (for sort/filter). NB: awaiting this does NOT wait for the data. */
+  const fetchMhRegistrations = debounce(loadMhRegistrations, 10)
 
   const mhrDraftHandler = async (): Promise<MhrDraftIF> => {
 
@@ -489,5 +537,6 @@ export const useNewMhrRegistration = (isMhrCorrections: boolean = false) => {
     buildApiData,
     parseStaffPayment,
     fetchMhRegistrations,
+    loadMhRegistrations,
   }
 }

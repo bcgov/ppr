@@ -1001,15 +1001,18 @@ export const useStore = defineStore('assetsStore', () => {
     setUnsavedChanges(false)
   }
 
-  function resetRegTableData () {
+  /** Resets the PPR registrations table data. keepNewItem: keep the newly added item (reloading to show it). */
+  function resetRegTableData (keepNewItem = false) {
     state.value.registrationTable.baseRegs = []
     state.value.registrationTable.draftsBaseReg = []
     state.value.registrationTable.draftsChildReg = []
-    state.value.registrationTable.newItem = {
-      addedReg: '',
-      addedRegParent: '',
-      addedRegSummary: null,
-      prevDraft: ''
+    if (!keepNewItem) {
+      state.value.registrationTable.newItem = {
+        addedReg: '',
+        addedRegParent: '',
+        addedRegSummary: null,
+        prevDraft: ''
+      }
     }
     state.value.registrationTable.sortHasMorePages = true
     state.value.registrationTable.sortPage = 1
