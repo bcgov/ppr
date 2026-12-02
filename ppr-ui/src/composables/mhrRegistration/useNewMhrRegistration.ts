@@ -22,8 +22,9 @@ import {
 import {
   cleanEmpty,
   fromDisplayPhone,
+  isRegTableNewItemLoaded,
   mhrRegTableRowReader,
-  placeOrAddRegTableNewItem
+  placeRegTableNewItem
 } from '@/utils'
 import {
   createMhrDraft,
@@ -409,9 +410,11 @@ export const useNewMhrRegistration = (isMhrCorrections: boolean = false) => {
   }
 
   /**
-   * Places the newly added item (if any) in the loaded MHR rows, same as PPR: see placeOrAddRegTableNewItem.
-   * If it is not in the rows (e.g. filtered out), the home (for a child filing, its parent home) is added at the
-   * top of the registrations, like PPR does for a registration that is not on the first page.
+   * Places the newly added item (if any) in the loaded MHR rows, same as PPR: see placeRegTableNewItem.
+   *
+   * MHR loads all rows (no paging), so the new item is normally in them. It is only missing when the current
+   * table filter excludes it: then its home (for a child filing, the parent home) is fetched and added first, so a
+   * new item always shows at the top, like PPR. No extra call is made when the item is in the rows.
    */
   const placeNewMhrItem = async (
     mhrRegs: MhRegistrationSummaryIF[],
@@ -420,15 +423,19 @@ export const useNewMhrRegistration = (isMhrCorrections: boolean = false) => {
   ): Promise<MhRegistrationSummaryIF[]> => {
     const newItem = getRegTableNewItem.value
     if (!newItem?.addedReg) return mhrRegs
-    const placed = await placeOrAddRegTableNewItem(mhrRegs, newItem, mhrRegTableRowReader, async () => {
-      // the home summary (for a child filing, the parent home's)
+
+    let regs = mhrRegs
+    if (!isRegTableNewItemLoaded(regs, newItem, mhrRegTableRowReader)) {
+      // filtered out (not a paging case: MHR has no pages)
       const summary = await getMHRegistrationSummary(newItem.addedRegParent || newItem.addedReg, true)
-      if (!summary?.mhrNumber || summary.error) return null // e.g. a draft: nothing to add
-      // build the row the same way as the loaded rows (adds the home's drafts)
-      return addHistoryDraftsToMhr([{ ...summary, expand: false }], draftFilings, sortOptions)
-        .find(reg => !reg.draftNumber && reg.mhrNumber === summary.mhrNumber) || null
-    })
-    return placed.rows
+      if (summary?.mhrNumber && !summary.error) {
+        // build the row the same way as the loaded rows (with the home's drafts)
+        const home = addHistoryDraftsToMhr([{ ...summary, expand: false }], draftFilings, sortOptions)
+          .find(reg => !reg.draftNumber && reg.mhrNumber === summary.mhrNumber)
+        if (home) regs = [home, ...regs]
+      }
+    }
+    return placeRegTableNewItem(regs, newItem, mhrRegTableRowReader)
   }
 
   /** Debounced version of loadMhRegistrations (for sort/filter). NB: awaiting this does NOT wait for the data. */

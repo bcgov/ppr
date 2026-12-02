@@ -30,7 +30,6 @@ import type {
 import {
   APIMhrTypes,
   APIStatusTypes,
-  ErrorCategories,
   MhApiStatusTypes,
   RouteNames,
   SettingOptions,
@@ -40,7 +39,8 @@ import {
 import {
   convertDate,
   hasTruthyValue,
-  placeOrAddRegTableNewItem,
+  isRegTableNewItemLoaded,
+  placeRegTableNewItem,
   pprRegTableRowReader,
   setupFinancingStatementDraft
 } from '@/utils'
@@ -306,45 +306,33 @@ export default defineComponent({
     }
 
     /**
-     * Reloads the PPR table and places the newly added item (see placeOrAddRegTableNewItem). If the new registration
-     * (or for a child filing, its parent) is not on the first page, it is added at the top. Returns false on error.
+     * Reloads the PPR table (first page) and places the newly added item (see placeRegTableNewItem).
+     * If the new registration (for a child filing, its parent) is not on the first page, it is added first.
+     * Returns false on error.
      */
     const loadPprRegistrationsWithNewItem = async (newItem: RegTableNewItemI): Promise<boolean> => {
       if (!(await loadPprRegistrations(true))) return false
-      const isDraftItem = newItem.addedReg[0] === 'D'
-      // PPR keeps the base drafts in their own list
-      const isBaseDraft = isDraftItem && !newItem.addedRegParent
 
-      const placed = await placeOrAddRegTableNewItem(
-        isBaseDraft ? getRegTableDraftsBaseReg.value : getRegTableBaseRegs.value,
-        newItem,
-        pprRegTableRowReader,
-        async () => {
-          if (isBaseDraft) {
-            // the drafts are not paged, so a new draft is always loaded
-            emitError({
-              category: ErrorCategories.HISTORY_REGISTRATIONS,
-              statusCode: StatusCodes.NOT_FOUND,
-              message: 'Error finding new draft summary.'
-            })
-            return null
-          }
-          // the registration summary (for a child filing, the base registration's)
-          const summary = (!isDraftItem && newItem.addedRegSummary as RegistrationSummaryIF) ||
-            await getRegistrationSummary(isDraftItem ? newItem.addedRegParent : newItem.addedReg, true)
-          if (summary.error) {
-            emitError(summary.error) // dialog and will reload the dash after
-            return null
-          }
-          // add its child drafts (the loaded ones are only added to registrations on the loaded pages)
-          return myRegHistoryDraftCollapse(
-            cloneDeep(getRegTableDraftsChildReg.value), [{ ...cloneDeep(summary), expand: false }], true
-          ).registrations[0]
+      // a new base draft (draft ids start with D): base drafts have their own list, which is not paged
+      if (newItem.addedReg.startsWith('D') && !newItem.addedRegParent) {
+        setRegTableDraftsBaseReg(placeRegTableNewItem(getRegTableDraftsBaseReg.value, newItem, pprRegTableRowReader))
+        return true
+      }
+
+      let regs = getRegTableBaseRegs.value
+      if (!isRegTableNewItemLoaded(regs, newItem, pprRegTableRowReader)) {
+        // not on the first page: add its registration (for a child filing, the parent) first
+        const summary = await getRegistrationSummary(newItem.addedRegParent || newItem.addedReg, true)
+        if (summary.error) {
+          emitError(summary.error) // dialog and will reload the dash after
+          return false
         }
-      )
-      if (!placed.found) return false
-      if (isBaseDraft) setRegTableDraftsBaseReg(placed.rows)
-      else setRegTableBaseRegs(placed.rows)
+        // with its child drafts (the loaded ones are only added to the registrations on the loaded page)
+        const [registration] = myRegHistoryDraftCollapse(
+          cloneDeep(getRegTableDraftsChildReg.value), [{ ...summary, expand: false }], true).registrations
+        regs = [registration, ...regs]
+      }
+      setRegTableBaseRegs(placeRegTableNewItem(regs, newItem, pprRegTableRowReader))
       return true
     }
 
@@ -956,7 +944,7 @@ export default defineComponent({
 
     /**
      * Reloads the table with the newly added item placed at the top of its group (same for PPR and MHR):
-     * see placeOrAddRegTableNewItem. The table then scrolls to and highlights it.
+     * see placeRegTableNewItem. The table then scrolls to and highlights it.
      */
     const handleRegTableNewItem = async (val: RegTableNewItemI) => {
       if (val?.isScrollTo) return

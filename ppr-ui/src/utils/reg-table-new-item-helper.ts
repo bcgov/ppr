@@ -53,70 +53,43 @@ const moveToTopOfGroup = <T>(rows: T[], index: number, isDraft: (row: T) => bool
 }
 
 /**
- * Places the newly added item in the (reloaded) table rows, see RegTableRowReaderI.
- * Returns a copy of the rows, and whether the item (or for a child, its parent) was in the rows.
+ * Index of the top-level row that the new item puts at the top: the new item itself, or for a new child filing its
+ * parent registration. -1 when that row is not in the rows (e.g. not on the loaded page, or filtered out).
+ */
+const findNewItemRowIndex = (rows: any[], newItem: RegTableNewItemI, reader: RegTableRowReaderI): number => {
+  const { addedReg, addedRegParent } = newItem || {} as RegTableNewItemI
+  if (!addedReg || !rows?.length) return -1
+  if (addedRegParent) return rows.findIndex(row => reader.isParent(row, addedRegParent))
+  // look in the registrations first: an MHR draft number can look like an MHR number
+  const index = rows.findIndex(row => !reader.isDraft(row, false) && reader.isNewItem(row, addedReg, false))
+  return index !== -1 ? index : rows.findIndex(row => reader.isNewItem(row, addedReg, false))
+}
+
+/** True when the new item (for a new child filing, its parent registration) is in the rows. */
+export const isRegTableNewItemLoaded = (rows: any[], newItem: RegTableNewItemI, reader: RegTableRowReaderI): boolean =>
+  findNewItemRowIndex(rows, newItem, reader) !== -1
+
+/**
+ * Places the newly added item in the table rows (see the rules at the top). Returns a copy of the rows, or the rows
+ * unchanged when the item is not in them (see isRegTableNewItemLoaded).
  */
 export function placeRegTableNewItem<T extends { changes?: any[], expand?: boolean }> (
   rows: T[],
   newItem: RegTableNewItemI,
   reader: RegTableRowReaderI
-): { rows: T[], found: boolean } {
-  const addedReg = newItem?.addedReg
-  if (!addedReg || !rows?.length) return { rows, found: false }
-
+): T[] {
+  const index = findNewItemRowIndex(rows, newItem, reader)
+  if (index === -1) return rows
+  const result = [...rows]
   if (newItem.addedRegParent) {
-    const parentIndex = rows.findIndex(row => reader.isParent(row, newItem.addedRegParent))
-    if (parentIndex === -1) return { rows, found: false }
-    const parent = { ...rows[parentIndex], expand: true }
+    // expand the parent and list the new child first (after the parent's drafts)
+    const parent = { ...result[index], expand: true }
     const changes = parent.changes || []
-    const childIndex = changes.findIndex(change => reader.isNewItem(change, addedReg, true))
+    const childIndex = changes.findIndex(change => reader.isNewItem(change, newItem.addedReg, true))
     if (childIndex !== -1) {
       parent.changes = moveToTopOfGroup(changes, childIndex, change => reader.isDraft(change, true))
     }
-    const result = [...rows]
-    result[parentIndex] = parent
-    return { rows: moveToTopOfGroup(result, parentIndex, row => reader.isDraft(row, false)), found: true }
+    result[index] = parent
   }
-
-  // look in the registrations first: an MHR draft number can look like an MHR number
-  let index = rows.findIndex(row => !reader.isDraft(row, false) && reader.isNewItem(row, addedReg, false))
-  if (index === -1) index = rows.findIndex(row => reader.isNewItem(row, addedReg, false))
-  if (index === -1) return { rows, found: false }
-  return { rows: moveToTopOfGroup(rows, index, row => reader.isDraft(row, false)), found: true }
-}
-
-/**
- * Adds a registration that is not in the loaded rows (e.g. not on the first page): the new registration itself,
- * or for a new child filing its parent. It goes to the top of the registrations, then is placed as above.
- */
-export function addRegTableNewItem<T extends { changes?: any[], expand?: boolean }> (
-  rows: T[],
-  registration: T,
-  newItem: RegTableNewItemI,
-  reader: RegTableRowReaderI
-): T[] {
-  const result = [...(rows || [])]
-  const firstRegIndex = result.findIndex(row => !reader.isDraft(row, false))
-  result.splice(firstRegIndex === -1 ? result.length : firstRegIndex, 0, registration)
-  return placeRegTableNewItem(result, newItem, reader).rows
-}
-
-/**
- * The whole new item step after a table reload, shared by PPR and MHR: places the new item in the reloaded rows,
- * and if it is not there (not on the loaded page, or filtered out) adds its registration (for a child filing, the
- * parent registration) at the top of the registrations.
- * getMissingRegistration builds that row (each table gets the summary from its own API). It returns null when there
- * is nothing to add (e.g. on error); found is then false and the rows are unchanged.
- */
-export async function placeOrAddRegTableNewItem<T extends { changes?: any[], expand?: boolean }> (
-  rows: T[],
-  newItem: RegTableNewItemI,
-  reader: RegTableRowReaderI,
-  getMissingRegistration: () => Promise<T | null>
-): Promise<{ rows: T[], found: boolean }> {
-  const placed = placeRegTableNewItem(rows, newItem, reader)
-  if (placed.found || !newItem?.addedReg) return placed
-  const registration = await getMissingRegistration()
-  if (!registration) return { rows, found: false }
-  return { rows: addRegTableNewItem(rows, registration, newItem, reader), found: true }
+  return moveToTopOfGroup(result, index, row => reader.isDraft(row, false))
 }

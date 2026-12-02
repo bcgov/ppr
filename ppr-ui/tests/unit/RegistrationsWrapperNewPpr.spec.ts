@@ -47,8 +47,9 @@ describe('Ppr registration table: new amendment', () => {
   })
 
   it('adds the amended registration at the top when it is not on the first page', async () => {
+    vi.mocked(getRegistrationSummary).mockResolvedValue(reg('300C', [{ registrationNumber: '300C-AMD' }]))
     const { store } = await setup([reg('100A'), reg('200B')])
-    expect(getRegistrationSummary).not.toHaveBeenCalled() // the summary came with the new item
+    expect(getRegistrationSummary).toHaveBeenCalledWith('300C', true) // the parent's summary
     const rows = store.getRegTableBaseRegs
     expect(rows.map(row => row.registrationNumber)).toEqual(['300C', '100A', '200B'])
     expect(rows[0].changes[0].registrationNumber).toBe('300C-AMD')
