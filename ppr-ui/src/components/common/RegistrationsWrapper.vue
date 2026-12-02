@@ -30,7 +30,6 @@ import type {
 import {
   APIMhrTypes,
   APIStatusTypes,
-  ErrorCategories,
   MhApiStatusTypes,
   RouteNames,
   SettingOptions,
@@ -40,6 +39,9 @@ import {
 import {
   convertDate,
   hasTruthyValue,
+  isRegTableNewItemLoaded,
+  placeRegTableNewItem,
+  pprRegTableRowReader,
   setupFinancingStatementDraft
 } from '@/utils'
 import {
@@ -141,7 +143,8 @@ export default defineComponent({
     const {
       initNewMhr,
       initNewManufacturerMhr,
-      fetchMhRegistrations
+      fetchMhRegistrations,
+      loadMhRegistrations
     } = useNewMhrRegistration(true)
     const { initDraftMhrCorrection } = useMhrCorrections()
     const { goToExemptions } = useExemptions()
@@ -270,31 +273,67 @@ export default defineComponent({
       localState.loading = false
     })
 
-    /** Load Ppr Base registrations **/
-    const loadPprRegistrations = async (): void => {
-      // load in registrations from scratch
-      resetRegTableData(null)
-      const myRegDrafts = await draftHistory(getRegTableSortOptions.value)
-      const myRegHistory = await registrationHistory(getRegTableSortOptions.value)
+    /**
+     * Load Ppr Base registrations (first page) from scratch. Returns false on error.
+     * keepNewItem: keep the newly added item (reloading to show it).
+     */
+    const loadPprRegistrations = async (keepNewItem = false): Promise<boolean> => {
+      resetRegTableData(keepNewItem)
+      const [myRegDrafts, myRegHistory] = await Promise.all([
+        draftHistory(getRegTableSortOptions.value),
+        registrationHistory(getRegTableSortOptions.value)
+      ])
 
       if (myRegDrafts?.error || myRegHistory?.error) {
         // prioritize reg error
         const error = myRegHistory?.error || myRegDrafts?.error
         emitError(error)
-      } else {
-        if (myRegHistory.registrations?.length < 1) setRegTableSortHasMorePages(false)
-        // add child drafts to their base registration in registration history
-        const historyDraftsCollapsed = myRegHistoryDraftCollapse(
-          myRegDrafts.drafts, myRegHistory.registrations, false)
-        // only add parent drafts to draft results
-        setRegTableDraftsBaseReg(historyDraftsCollapsed.drafts)
-        setRegTableBaseRegs(historyDraftsCollapsed.registrations)
-        if (myRegHistory.registrations?.length > 0) {
-          setRegTableTotalRowCount(myRegHistory.registrations[0].totalRegistrationCount || 0)
-        }
-        // add base reg drafts length to total reg length
-        setRegTableTotalRowCount(getRegTableTotalRowCount.value + historyDraftsCollapsed.drafts.length)
+        return false
       }
+      if (myRegHistory.registrations?.length < 1) setRegTableSortHasMorePages(false)
+      // add child drafts to their base registration in registration history
+      const historyDraftsCollapsed = myRegHistoryDraftCollapse(
+        myRegDrafts.drafts, myRegHistory.registrations, false)
+      // only add parent drafts to draft results
+      setRegTableDraftsBaseReg(historyDraftsCollapsed.drafts)
+      setRegTableBaseRegs(historyDraftsCollapsed.registrations)
+      if (myRegHistory.registrations?.length > 0) {
+        setRegTableTotalRowCount(myRegHistory.registrations[0].totalRegistrationCount || 0)
+      }
+      // add base reg drafts length to total reg length
+      setRegTableTotalRowCount(getRegTableTotalRowCount.value + historyDraftsCollapsed.drafts.length)
+      return true
+    }
+
+    /**
+     * Reloads the PPR table (first page) and places the newly added item (see placeRegTableNewItem).
+     * If the new registration (for a child filing, its parent) is not on the first page, it is added first.
+     * Returns false on error.
+     */
+    const loadPprRegistrationsWithNewItem = async (newItem: RegTableNewItemI): Promise<boolean> => {
+      if (!(await loadPprRegistrations(true))) return false
+
+      // a new base draft (draft ids start with D): base drafts have their own list, which is not paged
+      if (newItem.addedReg.startsWith('D') && !newItem.addedRegParent) {
+        setRegTableDraftsBaseReg(placeRegTableNewItem(getRegTableDraftsBaseReg.value, newItem, pprRegTableRowReader))
+        return true
+      }
+
+      let regs = getRegTableBaseRegs.value
+      if (!isRegTableNewItemLoaded(regs, newItem, pprRegTableRowReader)) {
+        // not on the first page: add its registration (for a child filing, the parent) first
+        const summary = await getRegistrationSummary(newItem.addedRegParent || newItem.addedReg, true)
+        if (summary.error) {
+          emitError(summary.error) // dialog and will reload the dash after
+          return false
+        }
+        // with its child drafts (the loaded ones are only added to the registrations on the loaded page)
+        const [registration] = myRegHistoryDraftCollapse(
+          cloneDeep(getRegTableDraftsChildReg.value), [{ ...summary, expand: false }], true).registrations
+        regs = [registration, ...regs]
+      }
+      setRegTableBaseRegs(placeRegTableNewItem(regs, newItem, pprRegTableRowReader))
+      return true
     }
 
     /** Set registration type in the store and route to the first registration step */
@@ -746,7 +785,10 @@ export default defineComponent({
         // add child drafts to new regs if applicable
         const updatedRegs = myRegHistoryDraftCollapse(
             cloneDeep(getRegTableDraftsChildReg.value), cloneDeep(nextRegs.registrations), true)
-        const newBaseRegs = getRegTableBaseRegs.value.concat(updatedRegs.registrations)
+        // skip registrations already listed (a newly added registration may have been added from a later page)
+        const listedRegNums = new Set(getRegTableBaseRegs.value.map(reg => reg.registrationNumber))
+        const newBaseRegs = getRegTableBaseRegs.value.concat(
+          updatedRegs.registrations.filter(reg => !listedRegNums.has(reg.registrationNumber)))
         setRegTableBaseRegs(newBaseRegs)
       }
       if (nextRegs.registrations?.length < 1) setRegTableSortHasMorePages(false)
@@ -900,118 +942,30 @@ export default defineComponent({
       localState.myRegDataLoading = false
     }
 
+    /**
+     * Reloads the table with the newly added item placed at the top of its group (same for PPR and MHR):
+     * see placeRegTableNewItem. The table then scrolls to and highlights it.
+     */
     const handleRegTableNewItem = async (val: RegTableNewItemI) => {
       if (val?.isScrollTo) return
+      // in the dashboard tabs only the table on the active tab handles it
+      if (!props.isPpr && !props.isMhr) return
       if (val?.addedReg) {
         localState.myRegDataAdding = true
 
-        // PPR Handling
         if (props.isPpr) {
-          if (!val.addedRegSummary) {
-            // attempt to get the summary info from the api
-            if (val.addedReg[0] !== 'D') {
-              // its a normal reg - get reg summary
-              const regSummary = await getRegistrationSummary(val.addedReg, true)
-              if (regSummary.error) {
-                emitError(regSummary.error) // dialog and will reload the dash after
-                localState.myRegDataAdding = false
-                return
-              }
-              val.addedRegSummary = regSummary
-            } else {
-              // its a draft - get draft summary
-              const drafts = await draftHistory(getRegTableSortOptions.value)
-              if (drafts.error) {
-                emitError(drafts.error) // dialog and will reload the dash after
-                localState.myRegDataAdding = false
-                return
-              } else {
-                val.addedRegSummary = drafts.drafts.find(d => d.documentId === val.addedReg)
-                if (!val.addedRegSummary) {
-                  emitError({
-                    category: ErrorCategories.HISTORY_REGISTRATIONS,
-                    statusCode: StatusCodes.NOT_FOUND,
-                    message: 'Error finding new draft summary.'
-                  })
-                  localState.myRegDataAdding = false
-                  return
-                }
-              }
-            }
-          }
-
-          const baseRegs = getRegTableBaseRegs.value
-          if (val.prevDraft) {
-            // remove previous draft item from the store (child drafts also exist under parent - removed later)
-            setRegTableDraftsBaseReg(getRegTableDraftsBaseReg.value.filter(reg => reg.documentId !== val.prevDraft))
-            setRegTableDraftsChildReg(getRegTableDraftsChildReg.value.filter(reg => reg.documentId !== val.prevDraft))
-          }
-          // for masking the type of the new summary
-          const newDraftSummary = val.addedRegSummary as DraftResultIF
-          const newRegSummary = val.addedRegSummary as RegistrationSummaryIF
-          if (val.addedRegParent && props.isPpr) {
-            // new child reg. Find parent + update it with new summary
-            const parentIndex = baseRegs.findIndex(reg => reg.baseRegistrationNumber === val.addedRegParent)
-            if (parentIndex === -1) {
-              // reg was a child of a new base reg so we are adding the full base reg
-              newRegSummary.expand = true
-              baseRegs.unshift({ ...newRegSummary, expand: false })
-              setRegTableBaseRegs([...baseRegs])
-              setRegTableTotalRowCount(getRegTableTotalRowCount.value + 1)
-            } else {
-              if (val.prevDraft) {
-                // remove draft
-                const changes = baseRegs[parentIndex].changes as DraftResultIF[]
-                if (changes) baseRegs[parentIndex].changes = changes.filter(reg => reg.documentId !== val.prevDraft)
-                // update hasDraft value if removed draft was the only child draft
-                const draftIndex = changes.findIndex(
-                  reg => reg.documentId !== val.prevDraft && reg.documentId !== undefined)
-                if (!draftIndex) baseRegs[parentIndex].hasDraft = false
-              }
-              if (newDraftSummary.documentId) {
-                // slot draft into parent changes
-                if (!baseRegs[parentIndex].changes) baseRegs[parentIndex].changes = []
-                baseRegs[parentIndex].changes.unshift(newDraftSummary)
-              } else {
-                // replace with new summary + then add drafts back on
-                const changes = baseRegs[parentIndex].changes as DraftResultIF[]
-                baseRegs[parentIndex] = newRegSummary
-                if (changes) {
-                  const drafts = changes.filter(draft => !!draft.documentId)
-                  for (let i = drafts.length; i > 0; i--) {
-                    baseRegs[parentIndex].changes.unshift(drafts[i - 1])
-                    baseRegs[parentIndex].hasDraft = true
-                  }
-                }
-              }
-              // expand row
-              baseRegs[parentIndex].expand = true
-              // update store
-              setRegTableBaseRegs(cloneDeep(baseRegs))
-            }
-          } else if (newDraftSummary?.documentId) {
-            // new draft base reg
-            const draftBaseRegs = getRegTableDraftsBaseReg.value
-            draftBaseRegs.unshift(newDraftSummary)
-            setRegTableDraftsBaseReg(draftBaseRegs)
-            if (!val.prevDraft) {
-              // new draft so increase
-              setRegTableTotalRowCount(getRegTableTotalRowCount.value + 1)
-            }
-          } else {
-            // Safety check: Prevent duplicate Registrations in UI
-            if (baseRegs.some(reg => reg.registrationNumber === newRegSummary.registrationNumber)) return
-
-            // new base reg
-            baseRegs.unshift({ ...newRegSummary, expand: false })
-            setRegTableBaseRegs([...baseRegs])
-            if (!val.prevDraft) {
-              // not from a draft so increase
-              setRegTableTotalRowCount(getRegTableTotalRowCount.value + 1)
-            }
+          if (!(await loadPprRegistrationsWithNewItem(val))) {
+            localState.myRegDataAdding = false
+            return
           }
         } else {
-          await fetchMhRegistrations(getRegTableMhSortOptions.value)
+          try {
+            // not debounced: must wait for the data so the new item is in the table before continuing
+            await loadMhRegistrations(getRegTableMhSortOptions.value)
+          } catch (error) {
+            // the registration was added: still confirm it (snackbar, manufacturer dialog) if the reload fails
+            console.error('Failed to reload the MHR registrations table.', error)
+          }
         }
 
         localState.myRegDataAdding = false
@@ -1019,26 +973,15 @@ export default defineComponent({
         // trigger snackbar
         context.emit('snackBarMsg', 'Registration was successfully added to your table.')
 
-        // Allow scroll-to effect before prompting Manufacturer registration dialog
-        setTimeout(() => {
-          // If added reg is a Manufactured Home Registration...
-          if (val.addedRegSummary?.registrationType === APIMhrTypes.MANUFACTURED_HOME_REGISTRATION) {
+        // MHR only: success dialog for Manufacturers after a new Manufactured Home Registration (PPR has none).
+        // Shown after a delay to allow the scroll-to effect first.
+        if (props.isMhr && val.addedRegSummary?.registrationType === APIMhrTypes.MANUFACTURED_HOME_REGISTRATION) {
+          setTimeout(() => {
             // check if success registration dialog for Manufacturers is permanently hidden (via user settings)
             localState.manufacturerRegSuccessDialogDisplay = !localState.dialogPermanentlyHidden &&
-              !isRoleStaffReg.value && !localState.hideSuccessDialog && props.isMhr
-          }
-        }, 2000)
-
-        // set to empty strings after 6 seconds
-        setTimeout(() => {
-          // only reset if it hasn't changed since
-          if (val.addedReg === getRegTableNewItem.value.addedReg) {
-            const emptyItem: RegTableNewItemI = {
-              addedReg: '', addedRegParent: '', addedRegSummary: null, prevDraft: ''
-            }
-            setRegTableNewItem(emptyItem)
-          }
-        }, 6000)
+              !isRoleStaffReg.value && !localState.hideSuccessDialog
+          }, 2000)
+        }
       }
     }
 

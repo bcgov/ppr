@@ -1,7 +1,7 @@
 <script lang="ts">
 import {
   computed,
-  defineComponent, onMounted,
+  defineComponent, nextTick, onBeforeUnmount, onMounted,
   onUpdated,
   reactive,
   ref,
@@ -96,7 +96,6 @@ export default defineComponent({
     // refs for scrolling
     const datePicker = ref(null)
     const firstItem = ref(null) // first item in table
-    const newRegItem = ref(null) // new item in table
     const newAndFirstItem = ref(null) // new item and first item in table
     // refs for setting header widths dynamically
     const tableHeaderRef = ref(null)
@@ -130,6 +129,18 @@ export default defineComponent({
     }
     // getters
     const { getRegTableNewItem, isRoleStaffReg, getAccountProductSubscriptions } = storeToRefs(useStore())
+    const { setRegTableNewItem } = useStore()
+    // newly added item: how long the highlight shows once visible, and how long to wait for the row to render
+    const NEW_ITEM_HIGHLIGHT_MS = 12000
+    const NEW_ITEM_MAX_WAIT_MS = 20000
+    const NEW_ITEM_RETRY_MS = 250
+    // keep scrolling to the new row while the page above it is still loading: until the layout is unchanged for
+    // this long (or at most this long overall, or the user scrolls)
+    const NEW_ITEM_SETTLE_MS = 1500
+    const NEW_ITEM_MAX_FOLLOW_MS = 10000
+    const USER_SCROLL_EVENTS = ['wheel', 'touchmove', 'keydown', 'mousedown']
+    let newItemRunId = 0
+    let stopFollowingNewItem: () => void = null
     // helpers
     const {
       // filters
@@ -437,8 +448,11 @@ export default defineComponent({
           localState.showDatePicker = false
 
           // need both (only one ref will scroll)
-          scrollToRef(firstItem)
-          scrollToRef(newAndFirstItem)
+          // skip while a newly added item is pending so this does not compete with scrolling to it
+          if (!getRegTableNewItem.value?.addedReg) {
+            scrollToRef(firstItem)
+            scrollToRef(newAndFirstItem)
+          }
 
           emit('sort', {
             sortOptions: {
@@ -467,18 +481,6 @@ export default defineComponent({
       if (!localState.firstColRef || val < 350) localState.overrideWidth = false
     })
 
-    // Triggers scrolling on changes to the registration history
-    watch(() => props.setRegistrationHistory,
-      () => {
-        if (localState.newReg?.addedReg) {
-          // need both (only one ref will scroll)
-          scrollToRef(newRegItem)
-          scrollToRef(newAndFirstItem)
-        }
-      },
-      { deep: true }
-    )
-
     onUpdated(() => {
       // needed to set overrideWidth to true
       if (localState.firstColRef?.value?.length > 0) {
@@ -492,16 +494,77 @@ export default defineComponent({
       if (!isRoleStaffReg.value) clearFilters()
     })
 
-    // Scroll to the newly added registration item
-    watch(() => getRegTableNewItem.value, (val: RegTableNewItemI) => {
-      if (val && val?.isScrollTo) {
-        setTimeout(() => {
-          document?.querySelector('.added-reg-effect')?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'center'
-          })
-        }, 300)
+    /** Clears the newly added item (removes the highlight) if it has not been replaced since. */
+    const clearNewItem = (addedReg: string): void => {
+      if (getRegTableNewItem.value?.addedReg === addedReg) {
+        setRegTableNewItem({ addedReg: '', addedRegParent: '', addedRegSummary: null, prevDraft: '' })
       }
+    }
+
+    /**
+     * Waits for the newly added row to be rendered and visible in this table, scrolls to it,
+     * and only then starts the highlight timer, so the user sees the full highlight regardless of load time.
+     */
+    const showNewItem = async (addedReg: string): Promise<void> => {
+      const runId = ++newItemRunId
+      for (let attempt = 0; attempt < NEW_ITEM_MAX_WAIT_MS / NEW_ITEM_RETRY_MS; attempt++) {
+        await nextTick()
+        // stop if unmounted or a different item was added since
+        if (runId !== newItemRunId || getRegTableNewItem.value?.addedReg !== addedReg) return
+        const row: HTMLElement = regTable.value?.$el?.querySelector('.added-reg-effect')
+        // offsetParent is null when the row is hidden (e.g. in the inactive dashboard tab)
+        if (row?.offsetParent) {
+          row.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+          followNewItem(runId)
+          setTimeout(() => clearNewItem(addedReg), NEW_ITEM_HIGHLIGHT_MS)
+          return
+        }
+        await new Promise(resolve => setTimeout(resolve, NEW_ITEM_RETRY_MS))
+      }
+      // Row never showed up: clear it, but only from the table that is on screen (the other tab may own it)
+      if (regTable.value?.$el?.offsetParent) clearNewItem(addedReg)
+    }
+
+    /**
+     * The dashboard content above the table may still be loading after scrolling to the new row (e.g. the searches
+     * table), which pushes the row out of view. Scroll to the row again whenever the page layout changes, until the
+     * layout settles, the user scrolls, or a different item is added.
+     */
+    const followNewItem = (runId: number): void => {
+      stopFollowingNewItem?.()
+      if (typeof ResizeObserver === 'undefined') return
+      let settleTimer: ReturnType<typeof setTimeout>
+      const stop = (): void => {
+        observer.disconnect()
+        clearTimeout(settleTimer)
+        clearTimeout(maxTimer)
+        USER_SCROLL_EVENTS.forEach(event => window.removeEventListener(event, stop))
+        if (stopFollowingNewItem === stop) stopFollowingNewItem = null
+      }
+      const observer = new ResizeObserver(() => {
+        if (runId !== newItemRunId) return stop()
+        // look it up again: the table may have re-rendered the row
+        const row: HTMLElement = regTable.value?.$el?.querySelector('.added-reg-effect')
+        if (!row?.offsetParent) return stop()
+        row.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+        clearTimeout(settleTimer)
+        settleTimer = setTimeout(stop, NEW_ITEM_SETTLE_MS)
+      })
+      const maxTimer = setTimeout(stop, NEW_ITEM_MAX_FOLLOW_MS)
+      settleTimer = setTimeout(stop, NEW_ITEM_SETTLE_MS)
+      USER_SCROLL_EVENTS.forEach(event => window.addEventListener(event, stop, { passive: true }))
+      observer.observe(document.body)
+      stopFollowingNewItem = stop
+    }
+
+    // Scroll to and highlight the newly added registration item once it is rendered
+    watch(() => getRegTableNewItem.value?.addedReg, (addedReg: string) => {
+      if (addedReg) showNewItem(addedReg)
+    }, { immediate: true })
+
+    onBeforeUnmount(() => {
+      newItemRunId++ // stop any pending wait for a new item
+      stopFollowingNewItem?.()
     })
 
     return {
@@ -519,7 +582,6 @@ export default defineComponent({
       getHeaderStyle,
       isNewRegItem,
       isNewRegParentItem,
-      newRegItem,
       newAndFirstItem,
       orderBy,
       orderVal,

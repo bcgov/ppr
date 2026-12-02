@@ -1,4 +1,4 @@
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { useStore } from "@/store/store"
 import type { DraftResultIF, MhRegistrationSummaryIF, RegistrationSummaryIF, RegTableNewItemI } from '@/interfaces'
 import {
@@ -463,5 +463,150 @@ describe('Test registration table with results', () => {
     expect(wrapper.vm.isNewRegItem(firstItem)).toBe(true)
     expect(wrapper.vm.isNewRegParentItem(firstItem)).toBe(false)
     expect(wrapper.vm.setRowRef(firstItem)).toBe('newRegItem')
+  })
+})
+
+describe('Registration table scroll to / highlight a newly added registration', () => {
+  const emptyNewItem: RegTableNewItemI = { addedReg: '', addedRegParent: '', addedRegSummary: null, prevDraft: '' }
+  const offsetParentDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetParent')
+  let scrollIntoViewSpy
+  // unmount after each test so earlier tables do not react to a later test's new item
+  const mounted = []
+  const mount = async (props) => {
+    const wrapper = await createComponent(RegistrationTable, props)
+    mounted.push(wrapper)
+    return wrapper
+  }
+
+  beforeEach(() => {
+    // jsdom does no layout: treat every attached element as visible
+    Object.defineProperty(HTMLElement.prototype, 'offsetParent', {
+      configurable: true,
+      get () { return this.parentNode }
+    })
+    scrollIntoViewSpy = vi.fn()
+    HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+  })
+
+  afterEach(() => {
+    mounted.splice(0).forEach(wrapper => wrapper.vm.$.appContext.app.unmount())
+    if (offsetParentDescriptor) Object.defineProperty(HTMLElement.prototype, 'offsetParent', offsetParentDescriptor)
+    store.setRegTableNewItem(emptyNewItem)
+    vi.useRealTimers()
+  })
+
+  it('scrolls to the new row and only starts the highlight timer once the row is rendered', async () => {
+    vi.useFakeTimers()
+    const newItem: RegTableNewItemI = {
+      addedReg: mockedRegistration1.registrationNumber, addedRegParent: '', addedRegSummary: null, prevDraft: ''
+    }
+    store.setRegTableNewItem(newItem)
+
+    // table mounts before the new registration has loaded
+    const props = reactive({
+      isPpr: true,
+      setHeaders: [...registrationTableHeaders],
+      setLoading: true,
+      setRegistrationHistory: [mockedDraft1] as any[],
+      setNewRegItem: store.getRegTableNewItem
+    })
+    const wrapper = await mount(props)
+
+    // simulate a slow load: well past the old fixed highlight timers
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled()
+    expect(store.getRegTableNewItem.addedReg).toBe(newItem.addedReg)
+
+    // data arrives and the new row renders
+    props.setLoading = false
+    props.setRegistrationHistory = [mockedDraft1, mockedRegistration1]
+    await vi.advanceTimersByTimeAsync(500)
+    expect(wrapper.find('.added-reg-effect').exists()).toBe(true)
+    expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1)
+
+    // highlight stays for the full duration after being shown, then clears
+    await vi.advanceTimersByTimeAsync(11000)
+    expect(store.getRegTableNewItem.addedReg).toBe(newItem.addedReg)
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(store.getRegTableNewItem.addedReg).toBe('')
+    // the parent binds this prop to the store item, so the highlight is removed
+    props.setNewRegItem = store.getRegTableNewItem
+    await nextTick()
+    expect(wrapper.find('.added-reg-effect').exists()).toBe(false)
+  })
+
+  it('clears the new item if its row never shows up in the table', async () => {
+    vi.useFakeTimers()
+    store.setRegTableNewItem({ addedReg: 'NOTINLIST', addedRegParent: '', addedRegSummary: null, prevDraft: '' })
+    await mount({
+      isPpr: true,
+      setHeaders: [...registrationTableHeaders],
+      setLoading: false,
+      setRegistrationHistory: [mockedRegistration1],
+      setNewRegItem: store.getRegTableNewItem
+    })
+
+    await vi.advanceTimersByTimeAsync(19000)
+    expect(store.getRegTableNewItem.addedReg).toBe('NOTINLIST')
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(scrollIntoViewSpy).not.toHaveBeenCalled()
+    expect(store.getRegTableNewItem.addedReg).toBe('')
+  })
+  it('scrolls to the new row again when the content above it loads, until the user scrolls', async () => {
+    vi.useFakeTimers()
+    // capture the page layout change callback
+    let layoutChanged: () => void
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      constructor (callback: () => void) { layoutChanged = callback }
+      observe () {}
+      disconnect = disconnect
+    })
+    store.setRegTableNewItem({
+      addedReg: mockedRegistration1.registrationNumber, addedRegParent: '', addedRegSummary: null, prevDraft: ''
+    })
+    await mount({
+      isPpr: true,
+      setHeaders: [...registrationTableHeaders],
+      setLoading: false,
+      setRegistrationHistory: [mockedRegistration1],
+      setNewRegItem: store.getRegTableNewItem
+    })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1)
+
+    // e.g. the searches table above loads and pushes the row down
+    layoutChanged()
+    expect(scrollIntoViewSpy).toHaveBeenCalledTimes(2)
+
+    // the user scrolls: stop following
+    window.dispatchEvent(new Event('wheel'))
+    expect(disconnect).toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('stops following the new row once the page layout settles', async () => {
+    vi.useFakeTimers()
+    const disconnect = vi.fn()
+    vi.stubGlobal('ResizeObserver', class {
+      observe () {}
+      disconnect = disconnect
+    })
+    store.setRegTableNewItem({
+      addedReg: mockedRegistration1.registrationNumber, addedRegParent: '', addedRegSummary: null, prevDraft: ''
+    })
+    await mount({
+      isPpr: true,
+      setHeaders: [...registrationTableHeaders],
+      setLoading: false,
+      setRegistrationHistory: [mockedRegistration1],
+      setNewRegItem: store.getRegTableNewItem
+    })
+    await vi.advanceTimersByTimeAsync(300)
+    expect(scrollIntoViewSpy).toHaveBeenCalledTimes(1)
+    expect(disconnect).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(disconnect).toHaveBeenCalled()
+    vi.unstubAllGlobals()
   })
 })

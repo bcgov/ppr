@@ -71,6 +71,8 @@ describe('Ppr registration table tests', () => {
       { settings: { [SettingOptions.REGISTRATION_TABLE]: { columns: registrationTableHeaders } } }
     )
     wrapper = await createComponent(RegistrationsWrapper, { appReady: true, isPpr: true }, null, null, [pinia])
+    // wait for the initial load (no api in tests) to finish so it does not reset the headers during a test
+    await vi.waitFor(() => expect(wrapper.vm.loading).toBe(false), { timeout: 5000 })
     await store.setRegTableDraftsBaseReg(parentDrafts)
     await store.setRegTableBaseRegs(myRegHistoryWithChildren)
     await store.setRegTableTotalRowCount(parentDrafts.length + myRegHistoryWithChildren.length)
