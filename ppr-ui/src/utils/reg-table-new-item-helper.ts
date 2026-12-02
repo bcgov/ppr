@@ -6,7 +6,8 @@ import { MhApiStatusTypes } from '@/enums'
  * - a new draft goes to the top of the drafts (drafts are always listed first),
  * - a new registration goes to the top of the registrations (right below the drafts),
  * - a new child filing (amendment, unit note, transfer, etc.) goes to the top of its parent's changes
- *   (below the parent's drafts) and the parent is expanded. The parent keeps its place in the list.
+ *   (below the parent's drafts), and the parent, with its whole history, is expanded and moved to the top of the
+ *   registrations (right below the drafts).
  * The two tables only differ in how a row is read, see the row readers below.
  */
 export interface RegTableRowReaderI {
@@ -74,7 +75,7 @@ export function placeRegTableNewItem<T extends { changes?: any[], expand?: boole
     }
     const result = [...rows]
     result[parentIndex] = parent
-    return { rows: result, found: true }
+    return { rows: moveToTopOfGroup(result, parentIndex, row => reader.isDraft(row, false)), found: true }
   }
 
   // look in the registrations first: an MHR draft number can look like an MHR number

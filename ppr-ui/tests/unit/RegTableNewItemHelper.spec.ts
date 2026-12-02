@@ -30,13 +30,13 @@ describe('Registration table new item placement: PPR', () => {
     expect(placed.rows.map(row => row.registrationNumber)).toEqual(['300C', '100A', '200B'])
   })
 
-  it('keeps the parent of a new child in place, expands it and lists the child first after the drafts', () => {
+  it('moves the parent of a new child to the top, expands it and lists the child first after the drafts', () => {
     const changes = [draft('D9', '200B'), { registrationNumber: '201A' }, { registrationNumber: '202A' }]
     const placed = placeRegTableNewItem([reg('100A'), reg('200B', changes)], newItem('202A', '200B'), pprRegTableRowReader)
     expect(placed.found).toBe(true)
-    expect(placed.rows.map(row => row.registrationNumber)).toEqual(['100A', '200B'])
-    expect(placed.rows[1].expand).toBe(true)
-    expect(placed.rows[1].changes.map(row => row.registrationNumber || row.documentId)).toEqual(['D9', '202A', '201A'])
+    expect(placed.rows.map(row => row.registrationNumber)).toEqual(['200B', '100A'])
+    expect(placed.rows[0].expand).toBe(true)
+    expect(placed.rows[0].changes.map(row => row.registrationNumber || row.documentId)).toEqual(['D9', '202A', '201A'])
   })
 
   it('lists a new child draft first', () => {
@@ -86,12 +86,12 @@ describe('Registration table new item placement: MHR', () => {
       .toEqual(['draft 000200', '000200', '000100'])
   })
 
-  it('keeps the home of a new child filing in place, expands it and lists the filing first after the drafts', () => {
+  it('moves the home of a new child filing below the drafts, expands it and lists the filing first', () => {
     const changes = [change('D00002', MhApiStatusTypes.DRAFT), change('00500001'), change('00500002')]
-    const rows = [home('000100'), home('000200', changes)]
+    const rows = [homeDraft('100001'), home('000100'), home('000200', changes)]
     const placed = placeRegTableNewItem(rows, newItem('00500002', '000200'), mhrRegTableRowReader)
     expect(placed.found).toBe(true)
-    expect(placed.rows.map(row => row.mhrNumber)).toEqual(['000100', '000200'])
+    expect(placed.rows.map(row => row.draftNumber || row.mhrNumber)).toEqual(['100001', '000200', '000100'])
     expect(placed.rows[1].expand).toBe(true)
     expect(placed.rows[1].changes.map(row => row.documentRegistrationNumber))
       .toEqual(['D00002', '00500002', '00500001'])
