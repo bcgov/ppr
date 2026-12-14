@@ -161,9 +161,7 @@ class Report:  # pylint: disable=too-few-public-methods
             # self._report_data["selected"] = report_utils.get_subreport_selected(
             #    selected[select_index:], self._report_data["details"]
             # )
-            self._report_data["selected"] = report_utils.get_subreport_selected(
-                selected, self._report_data["details"]
-            )
+            self._report_data["selected"] = report_utils.get_subreport_selected(selected, self._report_data["details"])
             logger.info(f"Sub select index={select_index} length={len(self._report_data["selected"])}")
             self._report_data["searchDateTime"] = search_ts
             self._report_data["subreport"] = f"{subreport_count} of {rep_count}"
@@ -203,7 +201,6 @@ class Report:  # pylint: disable=too-few-public-methods
         report_files["cover.pdf"] = content
         # Merge subreports
         return report_utils.merge_pdfs(report_files), status_code, {"Content-Type": "application/pdf"}
-
 
     def get_registration_mail_pdf(self):
         """Render a mail registration report with cover letter."""
