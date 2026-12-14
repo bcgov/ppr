@@ -10,7 +10,6 @@
 # specific language governing permissions and limitations under the License.
 """Produces a PDF output based on templates and JSON messages."""
 import copy
-import json
 from datetime import timedelta
 from http import HTTPStatus
 from pathlib import Path
@@ -158,9 +157,6 @@ class Report:  # pylint: disable=too-few-public-methods
             logger.info(f"Building subreport {subreport_count} start index={start_index} end index={end_index}")
             self._report_data["details"] = details[start_index:end_index]
             logger.info(f"Details length={len(self._report_data["details"])} select_index={select_index}")
-            # self._report_data["selected"] = report_utils.get_subreport_selected(
-            #    selected[select_index:], self._report_data["details"]
-            # )
             self._report_data["selected"] = report_utils.get_subreport_selected(selected, self._report_data["details"])
             logger.info(f"Sub select index={select_index} length={len(self._report_data["selected"])}")
             self._report_data["searchDateTime"] = search_ts
