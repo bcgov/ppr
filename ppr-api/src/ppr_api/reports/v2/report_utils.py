@@ -545,21 +545,18 @@ def set_cover(report_data):  # pylint: disable=too-many-branches, too-many-state
     return cover_info
 
 
-def get_subreport_selected(selected, details):
-    """Get search subreport selected from report details data."""
+def get_subreport_selected(selected: list, details: list) -> list:
+    """
+    Build the search subreport selected list used as the table of contents from the report registrations (details).
+    """
     subreport_selected = []
-    index = 0
     # Reg number sort order is identical in selected and details.
     # Multiple selected may exist for one regstration (detail).
-    select_length = len(selected)
-    # logger.info(f'Select length: {select_length}, details length: {len(details)}')
     for detail in details:
-        while (
-            index <= (select_length - 1)
-            and selected[index]["baseRegistrationNumber"] == detail["financingStatement"]["baseRegistrationNumber"]
-        ):
-            subreport_selected.append(selected[index])
-            index += 1
+        for reg in selected:
+            if reg["baseRegistrationNumber"] == detail["financingStatement"]["baseRegistrationNumber"]:
+                subreport_selected.append(reg)
+                break
     return subreport_selected
 
 

@@ -137,10 +137,10 @@ class Report:  # pylint: disable=too-few-public-methods
 
     def get_large_search_pdf(self):  # pylint: disable=too-many-locals
         """Render a large search report as concatenated sub-reports."""
-        logger.debug(f"Account {self._account_id} large search setting up report data.")
         data_copy = copy.deepcopy(self._report_data)
         data_length = len(data_copy["details"])
         search_ts = data_copy.get("searchDateTime")
+        logger.info(f"Account {self._account_id} large search search starting ts={search_ts}.")
         subreport_count = 0
         start_index = 0
         end_index = SUBREPORT_SIZE
@@ -149,19 +149,16 @@ class Report:  # pylint: disable=too-few-public-methods
         selected = data_copy["selected"]
         select_index = 0
         rep_count = int(data_length / SUBREPORT_SIZE) + ((data_length / SUBREPORT_SIZE) % 1 > 0)
+        logger.info(f"Search start data size={data_length} select size={len(selected)} rep_count={rep_count}.")
         rep_summary = []
         self._report_data["pageNumOffset"] = 0
         while start_index < data_length:
             subreport_count += 1
-            logger.info(f"Account {self._account_id} building subreport {subreport_count}")
-            logger.debug(f"Start index={start_index} end index={end_index}")
+            logger.info(f"Building subreport {subreport_count} start index={start_index} end index={end_index}")
             self._report_data["details"] = details[start_index:end_index]
-            logger.debug("Details length=" + str(len(self._report_data["details"])))
-            # logger.debug(f'Select index={select_index} length=' + str(len(selected)))
-            self._report_data["selected"] = report_utils.get_subreport_selected(
-                selected[select_index:], self._report_data["details"]
-            )
-            logger.debug(f"Select index={select_index} length=" + str(len(self._report_data["selected"])))
+            logger.info(f"Details length={len(self._report_data["details"])} select_index={select_index}")
+            self._report_data["selected"] = report_utils.get_subreport_selected(selected, self._report_data["details"])
+            logger.info(f"Sub select index={select_index} length={len(self._report_data["selected"])}")
             self._report_data["searchDateTime"] = search_ts
             self._report_data["subreport"] = f"{subreport_count} of {rep_count}"
             rep_summary.append(
